@@ -111,7 +111,7 @@ textarea{min-height:100px}button{background:#d71920;border:0;font-weight:650}sma
 <script>
 const token=document.getElementById('token'),prompt=document.getElementById('prompt'),status=document.getElementById('status'),answer=document.getElementById('answer'),send=document.getElementById('send');
 send.addEventListener('click',async()=>{status.textContent='Invio in corso…';answer.textContent='';send.disabled=true;
-try{const r=await fetch('/internal/test-ai',{method:'POST',headers:{'content-type':'application/json','x-jarvis-test-token':token.value},body:JSON.stringify({prompt:prompt.value})});const d=await r.json();if(!r.ok)throw new Error(d.error||'Errore');answer.textContent=d.answer;status.textContent='Risposta ricevuta.';}
+try{const r=await fetch('/internal/test-ai',{method:'POST',headers:{'content-type':'application/json','x-jarvis-test-token':token.value},body:JSON.stringify({prompt:prompt.value})});const d=await r.json();if(!r.ok)throw new Error((d.error||'Errore')+(d.detail?' ('+d.detail+')':''));answer.textContent=d.answer;status.textContent='Risposta ricevuta.';}
 catch(e){status.textContent='Test non riuscito: '+e.message;}finally{token.value='';send.disabled=false;}});
 </script></main></html>`;
       return new Response(page, {
