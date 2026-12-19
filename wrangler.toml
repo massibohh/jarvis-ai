@@ -2,5 +2,8 @@ name = "jarvis-ai"
 main = "src/index.js"
 compatibility_date = "2026-12-19"
 
-# This Worker is backend infrastructure only. It does not serve a user dashboard.
-# Add D1 bindings only after creating the database in the Cloudflare account.
+# Backend only: no user-facing website or dashboard.
+[[d1_databases]]
+binding = "DB"
+database_name = "jarvis-ai-db"
+database_id = "e8c149b5-b09d-4254-904b-1e1bcc4b4259"
