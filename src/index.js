@@ -91,6 +91,40 @@ export default {
       return json({ ok: true, service: "jarvis-ai", status: "groq-ready" });
     }
 
+    // Temporary developer-only test page. The token is entered locally,
+    // sent only in a request header, and never stored in browser storage.
+    if (request.method === "GET" && url.pathname === "/internal/test-page") {
+      const page = `<!doctype html>
+<html lang="it"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JARVIS · Test AI</title>
+<style>
+body{font:16px -apple-system,BlinkMacSystemFont,sans-serif;background:#101014;color:#f5f5f7;max-width:620px;margin:40px auto;padding:0 18px}
+main{background:#1d1d24;border:1px solid #383842;border-radius:18px;padding:22px}
+input,textarea,button{box-sizing:border-box;width:100%;margin:8px 0 14px;padding:13px;border-radius:10px;border:1px solid #555;background:#111;color:#fff;font:inherit}
+textarea{min-height:100px}button{background:#d71920;border:0;font-weight:650}small{color:#aaa}pre{white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+<main><h1>JARVIS · Test AI</h1>
+<p>Pagina tecnica temporanea. Usa solo domande inventate: non inserire dati personali, udienze o informazioni legali.</p>
+<label>Token di test<input id="token" type="password" autocomplete="off"></label>
+<label>Messaggio di prova<textarea id="prompt">Ciao JARVIS. Presentati in una frase e dimmi tre cose che potrai fare quando le integrazioni saranno attive.</textarea></label>
+<button id="send">Prova Groq</button><p id="status" role="status"></p><pre id="answer"></pre>
+<script>
+const token=document.getElementById('token'),prompt=document.getElementById('prompt'),status=document.getElementById('status'),answer=document.getElementById('answer'),send=document.getElementById('send');
+send.addEventListener('click',async()=>{status.textContent='Invio in corso…';answer.textContent='';send.disabled=true;
+try{const r=await fetch('/internal/test-ai',{method:'POST',headers:{'content-type':'application/json','x-jarvis-test-token':token.value},body:JSON.stringify({prompt:prompt.value})});const d=await r.json();if(!r.ok)throw new Error(d.error||'Errore');answer.textContent=d.answer;status.textContent='Risposta ricevuta.';}
+catch(e){status.textContent='Test non riuscito: '+e.message;}finally{token.value='';send.disabled=false;}});
+</script></main></html>`;
+      return new Response(page, {
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store, max-age=0",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "no-referrer",
+          "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        },
+      });
+    }
+
     // Temporary test endpoint. It is disabled until a separate test secret
     // is configured, so the public Worker cannot be used to spend API quota.
     if (request.method === "POST" && url.pathname === "/internal/test-ai") {
