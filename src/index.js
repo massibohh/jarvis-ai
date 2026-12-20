@@ -189,8 +189,7 @@ catch(e){status.textContent='Test non riuscito: '+e.message;}finally{token.value
       return new Response("Forbidden", { status: 403 });
     }
 
-    // Accept only signed Meta webhook events. WhatsApp messages are not
-    // processed or answered yet; that integration comes in a later step.
+    // Process signed WhatsApp text messages and answer the sender.
     if (request.method === "POST" && url.pathname === "/webhooks/whatsapp") {
       const rawBody = await request.arrayBuffer();
       const valid = await verifyMetaSignature(
@@ -198,9 +197,46 @@ catch(e){status.textContent='Test non riuscito: '+e.message;}finally{token.value
         request.headers.get("x-hub-signature-256"),
         env.META_APP_SECRET,
       );
-
       if (!valid) return new Response("Invalid signature", { status: 401 });
-      return json({ received: true, processed: false }, 200);
+
+      let event;
+      try {
+        event = JSON.parse(new TextDecoder().decode(rawBody));
+      } catch {
+        return json({ error: "Invalid webhook JSON" }, 400);
+      }
+
+      const messages = (event.entry || [])
+        .flatMap((entry) => entry.changes || [])
+        .flatMap((change) => change.value?.messages || []);
+
+      for (const message of messages) {
+        if (message.type !== "text" || !message.from || !message.text?.body) continue;
+        const answer = await askGroq(message.text.body.slice(0, 4000), env);
+        const phoneNumberId = env.META_PHONE_NUMBER_ID || "1568694819650604";
+        const response = await fetch(
+          `https://graph.facebook.com/v25.0/${phoneNumberId}/messages`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${env.META_ACCESS_TOKEN}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              messaging_product: "whatsapp",
+              recipient_type: "individual",
+              to: message.from,
+              type: "text",
+              text: { body: answer.slice(0, 4000) },
+            }),
+          },
+        );
+        if (!response.ok) {
+          throw new Error(`WhatsApp send failed with status ${response.status}`);
+        }
+      }
+
+      return json({ received: true, processed: messages.length > 0 }, 200);
     }
 
     return json({ error: "Not found" }, 404);
