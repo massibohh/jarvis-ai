@@ -132,13 +132,15 @@ async function handleReminderMessage(message, text, env) {
     const time = parseReminderTime(text);
     if (time) {
       const start = romeLocalTimeToIso(time.dateParts, 0, 0);
-      const end = romeLocalTimeToIso(localDateOffset(1), 0, 0);
+      const nextDate = new Date(Date.UTC(time.dateParts.year, time.dateParts.month - 1, time.dateParts.day + 1));
+      const end = romeLocalTimeToIso({ year: nextDate.getUTCFullYear(), month: nextDate.getUTCMonth() + 1, day: nextDate.getUTCDate() }, 0, 0);
       const rows = await env.DB.prepare("SELECT task, scheduled_for FROM jarvis_reminders WHERE sender = ? AND status IN ('pending', 'sending', 'sent') AND scheduled_for >= ? AND scheduled_for < ? ORDER BY scheduled_for").bind(message.from, start, end).all();
       const exact = (rows.results || []).filter((row) => {
         const parts = getRomeParts(new Date(row.scheduled_for));
         return parts.hour === time.hour && parts.minute === time.minute;
       });
       if (exact.length) return "Alle " + String(time.hour).padStart(2, "0") + ":" + String(time.minute).padStart(2, "0") + " hai da " + exact.map((row) => row.task).join("; ") + ".";
+      return "Non trovo promemoria registrati " + formatReminderTime(time.scheduledFor) + ".";
     }
   }
   return null;
