@@ -200,7 +200,7 @@ const callButton=document.getElementById('enable-calls'),callStatus=document.get
 send.addEventListener('click',async()=>{status.textContent='Invio in corso…';answer.textContent='';send.disabled=true;
 try{const r=await fetch('/internal/test-ai',{method:'POST',headers:{'content-type':'application/json','x-jarvis-test-token':token.value},body:JSON.stringify({prompt:prompt.value})});const d=await r.json();if(!r.ok)throw new Error((d.error||'Errore')+(d.detail?' ('+d.detail+')':''));answer.textContent=d.answer;status.textContent='Risposta ricevuta.';}
 catch(e){status.textContent='Test non riuscito: '+e.message;}finally{token.value='';send.disabled=false;}});
-callButton.addEventListener('click',async()=>{callStatus.textContent='Attivazione in corso…';callButton.disabled=true;try{const r=await fetch('/internal/enable-calling',{method:'POST',headers:{'x-jarvis-calling-token':callingToken.value}});const d=await r.json();if(!r.ok)throw new Error(d.error||'Errore');callStatus.textContent='Calling attivato. Rimuovi ora JARVIS_CALLING_SETUP_TOKEN da Cloudflare.';}catch(e){callStatus.textContent='Attivazione non riuscita: '+e.message;}finally{callingToken.value='';callButton.disabled=false;}});
+callButton.addEventListener('click',async()=>{callStatus.textContent='Attivazione in corso…';callButton.disabled=true;try{const r=await fetch('/internal/enable-calling',{method:'POST',headers:{'x-jarvis-calling-token':callingToken.value}});const d=await r.json();if(!r.ok)throw new Error((d.error||'Errore')+(d.status?' HTTP '+d.status:'')+(d.meta_error?.message?' — '+d.meta_error.message:''));callStatus.textContent='Calling attivato. Rimuovi ora JARVIS_CALLING_SETUP_TOKEN da Cloudflare.';}catch(e){callStatus.textContent='Attivazione non riuscita: '+e.message;}finally{callingToken.value='';callButton.disabled=false;}});
 </script></main></html>`;
       return new Response(page, {
         headers: {
@@ -273,7 +273,19 @@ callButton.addEventListener('click',async()=>{callStatus.textContent='Attivazion
           headers: { authorization: "Bearer " + env.META_ACCESS_TOKEN, "content-type": "application/json" },
           body: JSON.stringify({ calling: { status: "ENABLED" } }),
         });
-        if (!response.ok) return json({ error: "Meta non ha attivato Calling", status: response.status }, 502);
+        if (!response.ok) {
+          const providerResult = await response.json().catch(() => ({}));
+          const metaError = providerResult?.error || {};
+          return json({
+            error: "Meta non ha attivato Calling",
+            status: response.status,
+            meta_error: {
+              code: typeof metaError.code === "number" ? metaError.code : null,
+              type: typeof metaError.type === "string" ? metaError.type.slice(0, 80) : null,
+              message: typeof metaError.message === "string" ? metaError.message.slice(0, 240) : "Meta non ha fornito dettagli",
+            },
+          }, 502);
+        }
         return json({ ok: true, calling: "enabled" });
       } catch {
         return json({ error: "Meta non raggiungibile" }, 502);
