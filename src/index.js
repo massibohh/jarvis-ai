@@ -37,9 +37,17 @@ async function verifyMetaSignature(rawBody, signatureHeader, appSecret) {
   return mismatch === 0;
 }
 
-async function askGroq(prompt, env) {
+async function askGroq(prompt, env, business = "all") {
   if (!env.GROQ_API_KEY) {
     throw new Error("GROQ_API_KEY is not configured");
+  }
+
+  let storedMemory = "";
+  if (env.DB) {
+    const rows = await env.DB.prepare(
+      "SELECT content FROM jarvis_memory WHERE business = ? OR business = 'all' ORDER BY id",
+    ).bind(business).all();
+    storedMemory = (rows.results || []).map((row) => row.content).join("\\n");
   }
 
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -54,10 +62,11 @@ async function askGroq(prompt, env) {
         {
           role: "system",
           content:
-            "You are JARVIS, a concise and reliable personal assistant. " +
-            "This is a prototype: use only the information supplied in the conversation. " +
-            "Do not claim to have checked calendars, sent messages, booked services, or performed actions. " +
-            "Do not request or repeat passwords, API keys, or confidential legal/client information.",
+            "You are JARVIS, Giulia Galati's concise, polite and reliable assistant. " +
+            "Use the persistent operating memory below and the user's current message. " +
+            "Never invent records or claim to have performed actions that did not happen. " +
+            "For Studio Legale Bono Galati, do not request or discuss case files, clients, or confidential proceedings. " +
+            "Persistent memory: " + storedMemory,
         },
         { role: "user", content: prompt },
       ],
