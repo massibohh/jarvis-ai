@@ -59,7 +59,7 @@ function romeLocalTimeToIso(dateParts, hour, minute) {
   return new Date(guess).toISOString();
 }
 function parseReminderTime(text, now = new Date()) {
-  const match = text.match(/^\\s*(?:(?:ciao|oi|ehi|buongiorno|buonasera)\\s+)?(?:jarvis[,\\s]+)?(?:ricordami(?:\\s+(?:che|di))?|promemoria(?:\\s+per)?|segnati(?:\\s+che)?|annota(?:\\s+che)?)\\s+(.+?)\\s*$/i);
+  const match = text.match(/\\balle\\s+([01]?\\d|2[0-3])(?::([0-5]\\d))?\\b/i);
   if (!match) return null;
   const hour = Number(match[1]);
   const minute = Number(match[2] || 0);
@@ -78,7 +78,7 @@ function formatReminderTime(scheduledFor, now = new Date()) {
   return dayLabel + " alle " + String(target.hour).padStart(2, "0") + ":" + String(target.minute).padStart(2, "0");
 }
 function extractReminderTask(text) {
-  const match = text.match(/^\s*(?:jarvis[,\s]+)?(?:ricordami(?:\s+(?:che|di))?|promemoria(?:\s+per)?|segnati(?:\s+che)?|annota(?:\s+che)?)\s+(.+?)\s*$/i);
+  const match = text.match(/^\\s*(?:(?:ciao|oi|ehi|buongiorno|buonasera)\\s+)?(?:jarvis[,\\s]+)?(?:ricordami(?:\\s+(?:che|di))?|promemoria(?:\\s+per)?|segnati(?:\\s+che)?|annota(?:\\s+che)?)\\s+(.+?)\\s*$/i);
   if (!match) return null;
   const task = match[1].replace(/\b(?:oggi|domani|dopodomani)\b/gi, " ").replace(/\balle\s+([01]?\d|2[0-3])(?::[0-5]\d)?\b/gi, " ").replace(/\s+/g, " ").replace(/^[\s:,-]+|[\s,.-]+$/g, "").slice(0, 500);
   return task || null;
