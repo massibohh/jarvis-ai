@@ -191,11 +191,16 @@ textarea{min-height:100px}button{background:#d71920;border:0;font-weight:650}sma
 <label>Token di test<input id="token" type="password" autocomplete="off"></label>
 <label>Messaggio di prova<textarea id="prompt">Ciao JARVIS. Presentati in una frase e dimmi tre cose che potrai fare quando le integrazioni saranno attive.</textarea></label>
 <button id="send">Prova Groq</button><p id="status" role="status"></p><pre id="answer"></pre>
+<hr><h2>Chiamate WhatsApp in ingresso</h2><p>Imposta un secret dedicato JARVIS_CALLING_SETUP_TOKEN su Cloudflare, inseriscilo qui e attiva Calling. Dopo la conferma, rimuovi il secret da Cloudflare.</p>
+<label>Secret dedicato Calling<input id="calling-token" type="password" autocomplete="off"></label>
+<button id="enable-calls" type="button">Attiva chiamate</button><p id="call-status" role="status"></p>
 <script>
 const token=document.getElementById('token'),prompt=document.getElementById('prompt'),status=document.getElementById('status'),answer=document.getElementById('answer'),send=document.getElementById('send');
+const callButton=document.getElementById('enable-calls'),callStatus=document.getElementById('call-status'),callingToken=document.getElementById('calling-token');
 send.addEventListener('click',async()=>{status.textContent='Invio in corso…';answer.textContent='';send.disabled=true;
 try{const r=await fetch('/internal/test-ai',{method:'POST',headers:{'content-type':'application/json','x-jarvis-test-token':token.value},body:JSON.stringify({prompt:prompt.value})});const d=await r.json();if(!r.ok)throw new Error((d.error||'Errore')+(d.detail?' ('+d.detail+')':''));answer.textContent=d.answer;status.textContent='Risposta ricevuta.';}
 catch(e){status.textContent='Test non riuscito: '+e.message;}finally{token.value='';send.disabled=false;}});
+callButton.addEventListener('click',async()=>{callStatus.textContent='Attivazione in corso…';callButton.disabled=true;try{const r=await fetch('/internal/enable-calling',{method:'POST',headers:{'x-jarvis-calling-token':callingToken.value}});const d=await r.json();if(!r.ok)throw new Error(d.error||'Errore');callStatus.textContent='Calling attivato. Rimuovi ora JARVIS_CALLING_SETUP_TOKEN da Cloudflare.';}catch(e){callStatus.textContent='Attivazione non riuscita: '+e.message;}finally{callingToken.value='';callButton.disabled=false;}});
 </script></main></html>`;
       return new Response(page, {
         headers: {
@@ -249,6 +254,29 @@ catch(e){status.textContent='Test non riuscito: '+e.message;}finally{token.value
         return json({ ok: true, answer });
       } catch (error) {
         return json({ error: "AI provider request failed", detail: error.message }, 502);
+      }
+    }
+
+    // One-purpose Meta Calling setup endpoint protected by its own secret.
+    if (request.method === "POST" && url.pathname === "/internal/enable-calling") {
+      if (!env.JARVIS_CALLING_SETUP_TOKEN) return json({ error: "Calling setup secret is not configured" }, 503);
+      const suppliedToken = request.headers.get("x-jarvis-calling-token") || "";
+      if (suppliedToken.length !== env.JARVIS_CALLING_SETUP_TOKEN.length) return json({ error: "Unauthorized" }, 401);
+      let mismatch = 0;
+      for (let i = 0; i < suppliedToken.length; i += 1) mismatch |= suppliedToken.charCodeAt(i) ^ env.JARVIS_CALLING_SETUP_TOKEN.charCodeAt(i);
+      if (mismatch !== 0) return json({ error: "Unauthorized" }, 401);
+      const phoneNumberId = env.META_PHONE_NUMBER_ID;
+      if (!phoneNumberId || !env.META_ACCESS_TOKEN) return json({ error: "WhatsApp API is not configured" }, 503);
+      try {
+        const response = await fetch("https://graph.facebook.com/v25.0/" + phoneNumberId + "/settings", {
+          method: "POST",
+          headers: { authorization: "Bearer " + env.META_ACCESS_TOKEN, "content-type": "application/json" },
+          body: JSON.stringify({ calling: { status: "ENABLED" } }),
+        });
+        if (!response.ok) return json({ error: "Meta non ha attivato Calling", status: response.status }, 502);
+        return json({ ok: true, calling: "enabled" });
+      } catch {
+        return json({ error: "Meta non raggiungibile" }, 502);
       }
     }
 
