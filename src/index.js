@@ -45,8 +45,8 @@ async function askGroq(prompt, env, business = "all") {
   let storedMemory = "";
   if (env.DB) {
     const rows = await env.DB.prepare(
-      "SELECT content FROM jarvis_memory WHERE business = ? OR business = 'all' ORDER BY id",
-    ).bind(business).all();
+      "SELECT content FROM jarvis_memory WHERE (? = 'all' OR business = ? OR business = 'all') ORDER BY id",
+    ).bind(business, business).all();
     storedMemory = (rows.results || []).map((row) => row.content).join("\\n");
   }
 
