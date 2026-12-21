@@ -92,6 +92,80 @@ async function askGroq(prompt, env, business = "all") {
   return answer.trim();
 }
 
+async function transcribeGroq(audioBlob, env) {
+  const form = new FormData();
+  form.append("file", audioBlob, "voice-note.ogg");
+  form.append("model", "whisper-large-v3-turbo");
+  form.append("language", "it");
+  form.append("response_format", "json");
+  const response = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+    method: "POST",
+    headers: { authorization: `Bearer ${env.GROQ_API_KEY}` },
+    body: form,
+  });
+  if (!response.ok) throw new Error(`Groq transcription failed with status ${response.status}`);
+  const result = await response.json();
+  if (typeof result.text !== "string" || !result.text.trim()) throw new Error("Groq returned an empty transcription");
+  return result.text.trim();
+}
+
+async function downloadWhatsAppMedia(mediaId, env) {
+  const metadataResponse = await fetch(`https://graph.facebook.com/v25.0/${mediaId}`, {
+    headers: { authorization: `Bearer ${env.META_ACCESS_TOKEN}` },
+  });
+  if (!metadataResponse.ok) throw new Error(`WhatsApp media lookup failed with status ${metadataResponse.status}`);
+  const metadata = await metadataResponse.json();
+  if (!metadata.url) throw new Error("WhatsApp media URL missing");
+  const mediaResponse = await fetch(metadata.url, {
+    headers: { authorization: `Bearer ${env.META_ACCESS_TOKEN}` },
+  });
+  if (!mediaResponse.ok) throw new Error(`WhatsApp media download failed with status ${mediaResponse.status}`);
+  return mediaResponse.blob();
+}
+
+async function synthesizeFish(text, env, referenceId) {
+  if (!env.FISH_AUDIO_API_KEY) throw new Error("FISH_AUDIO_API_KEY is not configured");
+  const response = await fetch("https://api.fish.audio/v1/tts", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${env.FISH_AUDIO_API_KEY}`,
+      "content-type": "application/json",
+      model: "s3-pro-free",
+    },
+    body: JSON.stringify({ text, reference_id: referenceId, format: "opus" }),
+  });
+  if (!response.ok) throw new Error(`Fish Audio request failed with status ${response.status}`);
+  return response.arrayBuffer();
+}
+
+async function sendWhatsAppVoice(phoneNumberId, recipient, audio, env) {
+  const form = new FormData();
+  form.append("messaging_product", "whatsapp");
+  form.append("file", new Blob([audio], { type: "audio/ogg; codecs=opus" }), "jarvis.ogg");
+  const uploadResponse = await fetch(`https://graph.facebook.com/v25.0/${phoneNumberId}/media`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${env.META_ACCESS_TOKEN}` },
+    body: form,
+  });
+  if (!uploadResponse.ok) throw new Error(`WhatsApp audio upload failed with status ${uploadResponse.status}`);
+  const upload = await uploadResponse.json();
+  const sendResponse = await fetch(`https://graph.facebook.com/v25.0/${phoneNumberId}/messages`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${env.META_ACCESS_TOKEN}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: recipient,
+      type: "audio",
+      audio: { id: upload.id, voice: true },
+    }),
+  });
+  if (!sendResponse.ok) throw new Error(`WhatsApp voice send failed with status ${sendResponse.status}`);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -220,28 +294,48 @@ catch(e){status.textContent='Test non riuscito: '+e.message;}finally{token.value
         .flatMap((change) => change.value?.messages || []);
 
       for (const message of messages) {
-        if (message.type !== "text" || !message.from || !message.text?.body) continue;
-        const answer = await askGroq(message.text.body.slice(0, 4000), env);
+        let prompt;
+        let replyAsVoice = false;
+        if (message.type === "text" && message.from && message.text?.body) {
+          prompt = message.text.body.slice(0, 4000);
+        } else if (message.type === "audio" && message.from && message.audio?.id) {
+          const audio = await downloadWhatsAppMedia(message.audio.id, env);
+          prompt = await transcribeGroq(audio, env);
+          replyAsVoice = true;
+        } else {
+          continue;
+        }
+
+        const answer = await askGroq(prompt, env);
         const phoneNumberId = env.META_PHONE_NUMBER_ID || "1568694819650604";
-        const response = await fetch(
-          `https://graph.facebook.com/v25.0/${phoneNumberId}/messages`,
-          {
-            method: "POST",
-            headers: {
-              authorization: `Bearer ${env.META_ACCESS_TOKEN}`,
-              "content-type": "application/json",
+        if (replyAsVoice) {
+          const audio = await synthesizeFish(
+            answer,
+            env,
+            "06f4d2a9328345d0b3eb25738efe8686",
+          );
+          await sendWhatsAppVoice(phoneNumberId, message.from, audio, env);
+        } else {
+          const response = await fetch(
+            `https://graph.facebook.com/v25.0/${phoneNumberId}/messages`,
+            {
+              method: "POST",
+              headers: {
+                authorization: `Bearer ${env.META_ACCESS_TOKEN}`,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({
+                messaging_product: "whatsapp",
+                recipient_type: "individual",
+                to: message.from,
+                type: "text",
+                text: { body: answer.slice(0, 4000) },
+              }),
             },
-            body: JSON.stringify({
-              messaging_product: "whatsapp",
-              recipient_type: "individual",
-              to: message.from,
-              type: "text",
-              text: { body: answer.slice(0, 4000) },
-            }),
-          },
-        );
-        if (!response.ok) {
-          throw new Error(`WhatsApp send failed with status ${response.status}`);
+          );
+          if (!response.ok) {
+            throw new Error(`WhatsApp send failed with status ${response.status}`);
+          }
         }
       }
 
