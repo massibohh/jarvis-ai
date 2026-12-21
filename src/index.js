@@ -37,6 +37,130 @@ async function verifyMetaSignature(rawBody, signatureHeader, appSecret) {
   return mismatch === 0;
 }
 
+
+const JARVIS_TIME_ZONE = "Europe/Rome";
+function getRomeParts(date = new Date()) {
+  const values = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: JARVIS_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(date).filter((part) => part.type !== "literal").map((part) => [part.type, Number(part.value)]));
+  return values;
+}
+function localDateOffset(offsetDays = 0, date = new Date()) {
+  const parts = getRomeParts(date);
+  const localDate = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + offsetDays));
+  return { year: localDate.getUTCFullYear(), month: localDate.getUTCMonth() + 1, day: localDate.getUTCDate() };
+}
+function romeLocalTimeToIso(dateParts, hour, minute) {
+  const desired = Date.UTC(dateParts.year, dateParts.month - 1, dateParts.day, hour, minute);
+  let guess = desired;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const actual = getRomeParts(new Date(guess));
+    const represented = Date.UTC(actual.year, actual.month - 1, actual.day, actual.hour, actual.minute);
+    guess += desired - represented;
+  }
+  return new Date(guess).toISOString();
+}
+function parseReminderTime(text, now = new Date()) {
+  const match = text.match(/\balle\s+([01]?\d|2[0-3])(?::([0-5]\d))?\b/i);
+  if (!match) return null;
+  const hour = Number(match[1]);
+  const minute = Number(match[2] || 0);
+  const explicitOffset = /\bdopodomani\b/i.test(text) ? 2 : /\bdomani\b/i.test(text) ? 1 : /\boggi\b/i.test(text) ? 0 : null;
+  const dateParts = localDateOffset(explicitOffset ?? 0, now);
+  const scheduledFor = romeLocalTimeToIso(dateParts, hour, minute);
+  return { hour, minute, dateParts, scheduledFor, explicitDate: explicitOffset !== null, isPast: new Date(scheduledFor).getTime() <= now.getTime() };
+}
+function formatReminderTime(scheduledFor, now = new Date()) {
+  const target = getRomeParts(new Date(scheduledFor));
+  const today = localDateOffset(0, now);
+  const tomorrow = localDateOffset(1, now);
+  let dayLabel = String(target.day).padStart(2, "0") + "/" + String(target.month).padStart(2, "0");
+  if (target.year === today.year && target.month === today.month && target.day === today.day) dayLabel = "oggi";
+  else if (target.year === tomorrow.year && target.month === tomorrow.month && target.day === tomorrow.day) dayLabel = "domani";
+  return dayLabel + " alle " + String(target.hour).padStart(2, "0") + ":" + String(target.minute).padStart(2, "0");
+}
+function extractReminderTask(text) {
+  const match = text.match(/^\s*(?:jarvis[,\s]+)?(?:ricordami(?:\s+(?:che|di))?|promemoria(?:\s+per)?|segnati(?:\s+che)?|annota(?:\s+che)?)\s+(.+?)\s*$/i);
+  if (!match) return null;
+  const task = match[1].replace(/\b(?:oggi|domani|dopodomani)\b/gi, " ").replace(/\balle\s+([01]?\d|2[0-3])(?::[0-5]\d)?\b/gi, " ").replace(/\s+/g, " ").replace(/^[\s:,-]+|[\s,.-]+$/g, "").slice(0, 500);
+  return task || null;
+}
+async function sendWhatsAppText(phoneNumberId, recipient, body, env) {
+  const response = await fetch("https://graph.facebook.com/v25.0/" + phoneNumberId + "/messages", {
+    method: "POST",
+    headers: { authorization: "Bearer " + env.META_ACCESS_TOKEN, "content-type": "application/json" },
+    body: JSON.stringify({ messaging_product: "whatsapp", recipient_type: "individual", to: recipient, type: "text", text: { body: body.slice(0, 4000) } }),
+  });
+  if (!response.ok) throw new Error("WhatsApp send failed with status " + response.status);
+}
+async function createReminder(env, message, task, scheduledFor) {
+  await env.DB.prepare("INSERT INTO jarvis_reminders (id, sender, task, scheduled_for) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING").bind(message.id || crypto.randomUUID(), message.from, task, scheduledFor).run();
+}
+async function handleReminderMessage(message, text, env) {
+  if (!env.DB || !message.from) return null;
+  const pendingResult = await env.DB.prepare("SELECT task FROM jarvis_pending_reminders WHERE sender = ?").bind(message.from).all();
+  const pending = pendingResult.results?.[0] || null;
+  if (pending) {
+    if (/\b(?:annulla|lascia stare|non importa)\b/i.test(text)) {
+      await env.DB.prepare("DELETE FROM jarvis_pending_reminders WHERE sender = ?").bind(message.from).run();
+      return "Va bene, ho annullato il promemoria in sospeso.";
+    }
+    const time = parseReminderTime(text);
+    if (!time) return "Ho ancora da impostare il promemoria: " + pending.task + ". Dimmi l’orario, per esempio “domani alle 11”, oppure scrivi “annulla”.";
+    if (time.isPast) {
+      const hourText = String(time.hour).padStart(2, "0") + ":" + String(time.minute).padStart(2, "0");
+      return "Le " + hourText + " di oggi sono già passate. Intendi domani alle " + hourText + "?";
+    }
+    await createReminder(env, message, pending.task, time.scheduledFor);
+    await env.DB.prepare("DELETE FROM jarvis_pending_reminders WHERE sender = ?").bind(message.from).run();
+    return "Perfetto, ti ricorderò di " + pending.task + " " + formatReminderTime(time.scheduledFor) + ".";
+  }
+  const task = extractReminderTask(text);
+  if (task) {
+    const time = parseReminderTime(text);
+    if (time?.isPast) {
+      await env.DB.prepare("INSERT INTO jarvis_pending_reminders (sender, task) VALUES (?, ?) ON CONFLICT(sender) DO UPDATE SET task = excluded.task, created_at = CURRENT_TIMESTAMP").bind(message.from, task).run();
+      const hourText = String(time.hour).padStart(2, "0") + ":" + String(time.minute).padStart(2, "0");
+      return "Le " + hourText + " di oggi sono già passate. Intendi domani alle " + hourText + "?";
+    }
+    if (time) {
+      await createReminder(env, message, task, time.scheduledFor);
+      return "Certo, ti ricorderò di " + task + " " + formatReminderTime(time.scheduledFor) + ".";
+    }
+    await env.DB.prepare("INSERT INTO jarvis_pending_reminders (sender, task) VALUES (?, ?) ON CONFLICT(sender) DO UPDATE SET task = excluded.task, created_at = CURRENT_TIMESTAMP").bind(message.from, task).run();
+    return "Certo, ti ricorderò di " + task + ". A che ora e in quale giorno?";
+  }
+  if (/\b(?:cosa|che cosa)\b.*\balle\s+\d{1,2}(?::\d{2})?\b/i.test(text)) {
+    const time = parseReminderTime(text);
+    if (time) {
+      const start = romeLocalTimeToIso(time.dateParts, 0, 0);
+      const end = romeLocalTimeToIso(localDateOffset(1), 0, 0);
+      const rows = await env.DB.prepare("SELECT task, scheduled_for FROM jarvis_reminders WHERE sender = ? AND status IN ('pending', 'sending', 'sent') AND scheduled_for >= ? AND scheduled_for < ? ORDER BY scheduled_for").bind(message.from, start, end).all();
+      const exact = (rows.results || []).filter((row) => {
+        const parts = getRomeParts(new Date(row.scheduled_for));
+        return parts.hour === time.hour && parts.minute === time.minute;
+      });
+      if (exact.length) return "Alle " + String(time.hour).padStart(2, "0") + ":" + String(time.minute).padStart(2, "0") + " hai da " + exact.map((row) => row.task).join("; ") + ".";
+    }
+  }
+  return null;
+}
+async function processDueReminders(env) {
+  if (!env.DB || !env.META_ACCESS_TOKEN || !env.META_PHONE_NUMBER_ID) return;
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const staleBefore = new Date(now.getTime() - 2 * 60 * 1000).toISOString();
+  const due = await env.DB.prepare("SELECT id, sender, task FROM jarvis_reminders WHERE scheduled_for <= ? AND (status = 'pending' OR (status = 'sending' AND last_attempt_at < ?)) ORDER BY scheduled_for LIMIT 50").bind(nowIso, staleBefore).all();
+  for (const reminder of due.results || []) {
+    const claimed = await env.DB.prepare("UPDATE jarvis_reminders SET status = 'sending', attempts = attempts + 1, last_attempt_at = ? WHERE id = ? AND (status = 'pending' OR (status = 'sending' AND last_attempt_at < ?))").bind(nowIso, reminder.id, staleBefore).run();
+    if (!claimed.meta?.changes) continue;
+    try {
+      await sendWhatsAppText(env.META_PHONE_NUMBER_ID, reminder.sender, "Promemoria: " + reminder.task, env);
+      await env.DB.prepare("UPDATE jarvis_reminders SET status = 'sent', sent_at = ? WHERE id = ?").bind(new Date().toISOString(), reminder.id).run();
+    } catch {
+      await env.DB.prepare("UPDATE jarvis_reminders SET status = CASE WHEN attempts >= 5 THEN 'failed' ELSE 'pending' END WHERE id = ?").bind(reminder.id).run();
+    }
+  }
+}
+
 async function askGroq(prompt, env, business = "all") {
   if (!env.GROQ_API_KEY) {
     throw new Error("GROQ_API_KEY is not configured");
@@ -346,8 +470,9 @@ callButton.addEventListener('click',async()=>{callStatus.textContent='Attivazion
           continue;
         }
 
-        const answer = await askGroq(prompt, env);
         const phoneNumberId = env.META_PHONE_NUMBER_ID || "1568694819650604";
+        const reminderReply = await handleReminderMessage(message, prompt, env);
+        const answer = reminderReply || await askGroq(prompt, env);
         if (replyAsVoice) {
           const audio = await synthesizeFish(
             answer,
@@ -356,26 +481,7 @@ callButton.addEventListener('click',async()=>{callStatus.textContent='Attivazion
           );
           await sendWhatsAppVoice(phoneNumberId, message.from, audio, env);
         } else {
-          const response = await fetch(
-            `https://graph.facebook.com/v25.0/${phoneNumberId}/messages`,
-            {
-              method: "POST",
-              headers: {
-                authorization: `Bearer ${env.META_ACCESS_TOKEN}`,
-                "content-type": "application/json",
-              },
-              body: JSON.stringify({
-                messaging_product: "whatsapp",
-                recipient_type: "individual",
-                to: message.from,
-                type: "text",
-                text: { body: answer.slice(0, 4000) },
-              }),
-            },
-          );
-          if (!response.ok) {
-            throw new Error(`WhatsApp send failed with status ${response.status}`);
-          }
+          await sendWhatsAppText(phoneNumberId, message.from, answer, env);
         }
       }
 
@@ -383,5 +489,9 @@ callButton.addEventListener('click',async()=>{callStatus.textContent='Attivazion
     }
 
     return json({ error: "Not found" }, 404);
+  },
+
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(processDueReminders(env));
   },
 };
