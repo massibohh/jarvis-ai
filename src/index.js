@@ -179,6 +179,13 @@ async function handleReminderMessage(message, text, env) {
   const pendingResult = await env.DB.prepare("SELECT task FROM jarvis_pending_reminders WHERE sender = ?").bind(message.from).all();
   const pending = pendingResult.results?.[0] || null;
   if (pending) {
+    if (/\b(?:reset|annulla|cancella|lascia stare|non importa|non ricordarmelo|non ricordarmela|non ricordarmi|non serve|basta)\b/i.test(text)) {
+      await env.DB.prepare("DELETE FROM jarvis_pending_reminders WHERE sender = ?").bind(message.from).run();
+      return "Va bene, ho annullato il promemoria di " + pending.task + ".";
+    }
+    if (/^\s*(?:(?:ciao|oi|ehi|buongiorno|buonasera)\s*)?(?:jarvis)?[!,.?\s]*$/i.test(text)) {
+      return "Ciao! Ho ancora in sospeso il promemoria di " + pending.task + ". Dimmi quando vuoi che te lo ricordi, oppure scrivi “annulla”.";
+    }
     let time = parseReminderTime(text);
     if (!time) {
       const interpreted = await interpretReminder(text, pending.task, env);
