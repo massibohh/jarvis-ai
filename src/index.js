@@ -94,32 +94,123 @@ async function sendWhatsAppText(phoneNumberId, recipient, body, env) {
 async function createReminder(env, message, task, scheduledFor) {
   await env.DB.prepare("INSERT INTO jarvis_reminders (id, sender, task, scheduled_for) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING").bind(message.id || crypto.randomUUID(), message.from, task, scheduledFor).run();
 }
+async function interpretReminder(text, pendingTask, env) {
+  if (!env.GROQ_API_KEY) return null;
+  const now = getRomeParts();
+  const localNow = String(now.year).padStart(4, "0") + "-" + String(now.month).padStart(2, "0") + "-" + String(now.day).padStart(2, "0") + " " + String(now.hour).padStart(2, "0") + ":" + String(now.minute).padStart(2, "0");
+  const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: { authorization: "Bearer " + env.GROQ_API_KEY, "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "openai/gpt-oss-120b",
+      response_format: {
+        type: "json_schema",
+        json_schema: {
+          name: "jarvis_reminder_interpretation",
+          strict: true,
+          schema: {
+            type: "object",
+            properties: {
+              intent: { type: "string", enum: ["new", "schedule", "cancel", "unclear", "none"] },
+              task: { type: "string" },
+              date: { type: "string" },
+              time: { type: "string" },
+            },
+            required: ["intent", "task", "date", "time"],
+            additionalProperties: false,
+          },
+        },
+      },
+      messages: [
+        {
+          role: "system",
+          content: "Interpreti messaggi italiani per promemoria. Rispondi solo secondo lo schema JSON. Ora locale Europe/Rome: " + localNow + ". " +
+            "Promemoria già in attesa: " + (pendingTask || "nessuno") + ". " +
+            "Se c'è un promemoria in attesa e il messaggio indica quando farlo, intent=schedule; se annulla, intent=cancel. " +
+            "Senza promemoria in attesa, intent=new solo se l'utente chiede davvero di ricordare o segnare un'attività. " +
+            "Estrai l'attività senza inventare dettagli. " +
+            "Con date relative calcola YYYY-MM-DD rispetto all'ora locale data. " +
+            "Con orari relativi precisi come 'tra un'ora', calcola HH:mm e la data. " +
+            "Parole come 'stasera' senza un orario preciso non bastano: usa intent=unclear. " +
+            "Se manca una data ma c'è un orario, lascia date vuota: il codice userà oggi e controllerà se è nel futuro. " +
+            "Se manca un orario, lascia time vuota. Formati data YYYY-MM-DD e ora HH:mm, 24 ore. " +
+            "Se il messaggio non c'entra con un promemoria, usa intent=none.",
+        },
+        { role: "user", content: text },
+      ],
+      temperature: 0,
+      max_tokens: 180,
+    }),
+  });
+  if (!response.ok) return null;
+  const result = await response.json();
+  try {
+    const parsed = JSON.parse(result?.choices?.[0]?.message?.content || "{}");
+    if (!["new", "schedule", "cancel", "unclear", "none"].includes(parsed.intent)) return null;
+    return {
+      intent: parsed.intent,
+      task: typeof parsed.task === "string" ? parsed.task.trim().slice(0, 500) : "",
+      date: typeof parsed.date === "string" ? parsed.date.trim() : "",
+      time: typeof parsed.time === "string" ? parsed.time.trim() : "",
+    };
+  } catch {
+    return null;
+  }
+}
+function makeReminderTime(dateText, timeText) {
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(timeText)) return null;
+  let dateParts;
+  if (dateText) {
+    const match = dateText.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!match) return null;
+    dateParts = { year: Number(match[1]), month: Number(match[2]), day: Number(match[3]) };
+    const check = new Date(Date.UTC(dateParts.year, dateParts.month - 1, dateParts.day));
+    if (check.getUTCFullYear() !== dateParts.year || check.getUTCMonth() + 1 !== dateParts.month || check.getUTCDate() !== dateParts.day) return null;
+  } else {
+    dateParts = localDateOffset(0);
+  }
+  const [hour, minute] = timeText.split(":").map(Number);
+  const scheduledFor = romeLocalTimeToIso(dateParts, hour, minute);
+  return { hour, minute, dateParts, scheduledFor, explicitDate: Boolean(dateText), isPast: new Date(scheduledFor).getTime() <= Date.now() };
+}
+
 async function handleReminderMessage(message, text, env) {
   if (!env.DB || !message.from) return null;
   const pendingResult = await env.DB.prepare("SELECT task FROM jarvis_pending_reminders WHERE sender = ?").bind(message.from).all();
   const pending = pendingResult.results?.[0] || null;
   if (pending) {
-    if (/\b(?:annulla|lascia stare|non importa)\b/i.test(text)) {
-      await env.DB.prepare("DELETE FROM jarvis_pending_reminders WHERE sender = ?").bind(message.from).run();
-      return "Va bene, ho annullato il promemoria in sospeso.";
+    let time = parseReminderTime(text);
+    if (!time) {
+      const interpreted = await interpretReminder(text, pending.task, env);
+      if (interpreted?.intent === "cancel") {
+        await env.DB.prepare("DELETE FROM jarvis_pending_reminders WHERE sender = ?").bind(message.from).run();
+        return "Va bene, ho annullato il promemoria in sospeso.";
+      }
+      if (interpreted?.intent === "schedule") time = makeReminderTime(interpreted.date, interpreted.time);
+      if (!time) return "Ho capito che devo ricordarti di " + pending.task + ", ma non ho afferrato bene quando. Puoi dirmi un orario, per esempio “verso le 18” o “domani mattina alle 9”?";
     }
-    const time = parseReminderTime(text);
-    if (!time) return "Ho ancora da impostare il promemoria: " + pending.task + ". Dimmi l’orario, per esempio “domani alle 11”, oppure scrivi “annulla”.";
     if (time.isPast) {
       const hourText = String(time.hour).padStart(2, "0") + ":" + String(time.minute).padStart(2, "0");
-      return "Le " + hourText + " di oggi sono già passate. Intendi domani alle " + hourText + "?";
+      return "Le " + hourText + " indicate sono già passate. Vuoi scegliere un altro orario, per esempio domani alle " + hourText + "?";
     }
     await createReminder(env, message, pending.task, time.scheduledFor);
     await env.DB.prepare("DELETE FROM jarvis_pending_reminders WHERE sender = ?").bind(message.from).run();
     return "Perfetto, ti ricorderò di " + pending.task + " " + formatReminderTime(time.scheduledFor) + ".";
   }
-  const task = extractReminderTask(text);
+  let task = extractReminderTask(text);
+  let time = parseReminderTime(text);
+  if (!task && /\b(?:ricord|dimentic|promemoria|segn|avvisami)\w*/i.test(text)) {
+    const interpreted = await interpretReminder(text, null, env);
+    if (interpreted?.intent === "new") {
+      task = interpreted.task;
+      if (!time && interpreted.time) time = makeReminderTime(interpreted.date, interpreted.time);
+    }
+  }
   if (task) {
-    const time = parseReminderTime(text);
     if (time?.isPast) {
       await env.DB.prepare("INSERT INTO jarvis_pending_reminders (sender, task) VALUES (?, ?) ON CONFLICT(sender) DO UPDATE SET task = excluded.task, created_at = CURRENT_TIMESTAMP").bind(message.from, task).run();
       const hourText = String(time.hour).padStart(2, "0") + ":" + String(time.minute).padStart(2, "0");
-      return "Le " + hourText + " di oggi sono già passate. Intendi domani alle " + hourText + "?";
+      return "Le " + hourText + " indicate sono già passate. A che orario vuoi spostare il promemoria?";
     }
     if (time) {
       await createReminder(env, message, task, time.scheduledFor);
@@ -129,7 +220,10 @@ async function handleReminderMessage(message, text, env) {
     return "Certo, ti ricorderò di " + task + ". A che ora e in quale giorno?";
   }
   if (/\b(?:cosa|che cosa)\b.*\balle\s+\d{1,2}(?::\d{2})?\b/i.test(text)) {
-    const time = parseReminderTime(text);
+    if (!time) {
+      const interpreted = await interpretReminder(text, null, env);
+      if (interpreted?.time) time = makeReminderTime(interpreted.date, interpreted.time);
+    }
     if (time) {
       const start = romeLocalTimeToIso(time.dateParts, 0, 0);
       const nextDate = new Date(Date.UTC(time.dateParts.year, time.dateParts.month - 1, time.dateParts.day + 1));
@@ -145,6 +239,7 @@ async function handleReminderMessage(message, text, env) {
   }
   return null;
 }
+
 async function processDueReminders(env) {
   if (!env.DB || !env.META_ACCESS_TOKEN || !env.META_PHONE_NUMBER_ID) return;
   const now = new Date();
