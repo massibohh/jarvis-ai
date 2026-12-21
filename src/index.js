@@ -59,7 +59,7 @@ function romeLocalTimeToIso(dateParts, hour, minute) {
   return new Date(guess).toISOString();
 }
 function parseReminderTime(text, now = new Date()) {
-  const match = text.match(/\balle\s+([01]?\d|2[0-3])(?::([0-5]\d))?\b/i);
+  const match = text.match(/^\\s*(?:(?:ciao|oi|ehi|buongiorno|buonasera)\\s+)?(?:jarvis[,\\s]+)?(?:ricordami(?:\\s+(?:che|di))?|promemoria(?:\\s+per)?|segnati(?:\\s+che)?|annota(?:\\s+che)?)\\s+(.+?)\\s*$/i);
   if (!match) return null;
   const hour = Number(match[1]);
   const minute = Number(match[2] || 0);
