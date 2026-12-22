@@ -1,47 +1,49 @@
 # JARVIS
 
-Personal AI assistant for three activities:
-- Posto al Capo (short-term rental)
-- ACTOR LAB (acting academy)
-- Studio Legale Bono Galati (hearing reminders only)
+WhatsApp-based personal assistant for Giulia Galati and the three operating areas: Posto al Capo, Actor Lab, and Studio Legale Bono Galati. There is no customer-facing website, mobile app, or dashboard.
 
-## User interface
+## Live status
 
-JARVIS is intended to be used exclusively through WhatsApp messages and WhatsApp voice calls. No customer-facing website, dashboard, or app is part of this project.
+The Cloudflare Worker processes signed WhatsApp webhooks, replies to text messages, transcribes incoming voice notes with Groq, and can reply with Fish Audio voice notes. It stores explicit operational memory and scheduled reminders in D1.
 
-Target voice entry point: the user's mother asks Siri to call the WhatsApp contact "JARVIS". This depends on the availability and approval of the official WhatsApp Business Calling features and must be validated before promising the workflow.
+Live WhatsApp calls are **not enabled** for the current Meta number. Meta rejected Calling configuration with error 2593145. Voice notes work; live calls do not.
 
-## Initial operating principles
+## Implemented
 
-- Start in read-only, informational mode.
-- Require explicit authorization for every external account connection.
-- Never store API keys, passwords, access tokens, or Apple credentials in source code.
-- Keep the three business contexts logically separated.
-- For the law firm, access Apple Calendar in read-only mode solely to identify hearing dates and send minimal reminders. Do not access case files, client records, legal documents, or case details.
-- Send the daily Morning Briefing every day at 10:00 Europe/Rome only after data sources are authorized and delivery is tested.
-- Do not send messages or perform business actions autonomously unless separately authorized.
+- Meta webhook signature validation.
+- Groq text replies and incoming voice-note transcription.
+- Fish Audio voice-note synthesis.
+- Explicit memory capture from the two authorized WhatsApp senders. Use phrases such as “ricordati che”, “tieni a mente”, “fagli segnare” or “memorizza”. Reminders are kept in their own table.
+- Multi-message reminders: JARVIS saves the task while it asks for a time, interprets ordinary Italian time expressions, and uses a one-minute Cron trigger to send due reminders.
+- WhatsApp delivery tracking through message IDs and status webhooks.
+- Reminder cancellation phrases, including “reset” and “non ricordarmelo più”.
+- Unknown senders receive only the fixed Actor Lab contact reply; they do not get JARVIS's private operational memory.
 
-## Proposed technology
+## Not implemented
 
-- Cloudflare Workers for the backend and scheduled jobs.
-- Cloudflare D1 for minimal application state and delivery deduplication.
-- GitHub as source control.
-- Grok API as the language-model provider (subject to account setup, pricing, and testing).
-- Fish Audio as a possible speech-generation provider. Real-time voice requires a complete bidirectional audio pipeline, including speech recognition and streaming; TTS alone is insufficient.
-- Official Meta WhatsApp Business Platform APIs for messaging and, if available for the account and approved use case, calling.
+- The daily 10:00 Morning Briefing. The current Cron trigger checks reminders only.
+- Apple Calendar/iCloud access or hearing extraction.
+- Booking.com reservations or Actor Lab student/payment integrations.
+- WhatsApp live calling.
 
-Codex is a development tool, not the model that runs JARVIS in production.
+Do not describe these items as active until their integrations are connected and tested.
 
-## Deployment status
+## WhatsApp delivery limitation
 
-- Cloudflare Worker: created as `jarvis-ai`.
-- D1 database: `jarvis-ai-db`, EU jurisdiction.
-- D1 binding: `DB`.
-- workers.dev endpoint: enabled.
-- Health endpoint: `/health`.
-- WhatsApp webhook routes exist but are not configured with Meta credentials.
-- No WhatsApp messages are processed or sent.
-- No iCloud, Grok, Fish Audio, or speech-recognition integration is active.
-- No scheduled messages or cron triggers are enabled.
+Meta requires an approved message template to send outside the 24-hour customer-service window. The current reminder sender uses plain text, so a reminder outside that window can be rejected. Template approval and Meta pricing must be checked before promising proactive reminders as free. See [WhatsApp customer service windows](https://static0.twilio.com/docs/whatsapp/key-concepts#customer-service-windows).
 
-The Worker is backend infrastructure only; it does not serve a user dashboard or app.
+## Development
+
+- Runtime: Cloudflare Workers.
+- Database: Cloudflare D1.
+- AI/STT: Groq.
+- TTS: Fish Audio.
+- Messaging: WhatsApp Business Platform.
+
+Run the no-dependency Worker tests with:
+
+```sh
+npm test
+```
+
+D1 schema is maintained in `migrations/`; `database/schema.sql` is the consolidated schema reference. Configure credentials only as Cloudflare Worker secrets. Never commit secrets, customer information, or legal case data.
