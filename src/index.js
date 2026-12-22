@@ -210,18 +210,12 @@ async function handleReminderMessage(message, text, env) {
   }
   let task = extractReminderTask(text);
   let time = parseReminderTime(text);
-  if (!task && /\b(?:ricord|dimentic|promemoria|segn|avvisami)\w*/i.test(text)) {
-    const interpreted = await interpretReminder(text, null, env);
-    if (interpreted?.intent === "new") {
-      task = interpreted.task;
-      if (!time && interpreted.time) time = makeReminderTime(interpreted.date, interpreted.time);
-    }
-  }
-  if (task && !time) {
-    const interpreted = await interpretReminder(text, null, env);
-    if (interpreted?.intent === "new") {
-      if (interpreted.task) task = interpreted.task;
-      if (interpreted.time) time = makeReminderTime(interpreted.date, interpreted.time);
+  let newInterpretation = null;
+  if ((!task || (task && !time)) && /\b(?:ricord|dimentic|promemoria|segn|avvisami)\w*/i.test(text)) {
+    newInterpretation = await interpretReminder(text, null, env);
+    if (newInterpretation?.intent === "new") {
+      if (!task && newInterpretation.task) task = newInterpretation.task;
+      if (!time && newInterpretation.time) time = makeReminderTime(newInterpretation.date, newInterpretation.time);
     }
   }
   if (task) {
