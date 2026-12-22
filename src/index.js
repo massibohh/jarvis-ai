@@ -90,6 +90,10 @@ async function sendWhatsAppText(phoneNumberId, recipient, body, env) {
     body: JSON.stringify({ messaging_product: "whatsapp", recipient_type: "individual", to: recipient, type: "text", text: { body: body.slice(0, 4000) } }),
   });
   if (!response.ok) throw new Error("WhatsApp send failed with status " + response.status);
+  const result = await response.json().catch(() => ({}));
+  const messageId = result?.messages?.[0]?.id;
+  if (!messageId) throw new Error("WhatsApp accepted no message ID");
+  return messageId;
 }
 async function createReminder(env, message, task, scheduledFor) {
   await env.DB.prepare("INSERT INTO jarvis_reminders (id, sender, task, scheduled_for) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING").bind(message.id || crypto.randomUUID(), message.from, task, scheduledFor).run();
@@ -257,8 +261,8 @@ async function processDueReminders(env) {
     const claimed = await env.DB.prepare("UPDATE jarvis_reminders SET status = 'sending', attempts = attempts + 1, last_attempt_at = ? WHERE id = ? AND (status = 'pending' OR (status = 'sending' AND last_attempt_at < ?))").bind(nowIso, reminder.id, staleBefore).run();
     if (!claimed.meta?.changes) continue;
     try {
-      await sendWhatsAppText(env.META_PHONE_NUMBER_ID, reminder.sender, "Promemoria: " + reminder.task, env);
-      await env.DB.prepare("UPDATE jarvis_reminders SET status = 'sent', sent_at = ? WHERE id = ?").bind(new Date().toISOString(), reminder.id).run();
+      const waMessageId = await sendWhatsAppText(env.META_PHONE_NUMBER_ID, reminder.sender, "Promemoria: " + reminder.task, env);
+      await env.DB.prepare("UPDATE jarvis_reminders SET status = 'sent', sent_at = ?, wa_message_id = ?, delivery_status = 'accepted' WHERE id = ?").bind(new Date().toISOString(), waMessageId, reminder.id).run();
     } catch {
       await env.DB.prepare("UPDATE jarvis_reminders SET status = CASE WHEN attempts >= 5 THEN 'failed' ELSE 'pending' END WHERE id = ?").bind(reminder.id).run();
     }
@@ -275,10 +279,10 @@ function memoryBusiness(text) {
   return "all";
 }
 async function rememberExplicitMemory(message, text, env) {
-  if (!env.DB || !env.JARVIS_OWNER_PHONE ||
-      normalizePhoneNumber(message.from) !== normalizePhoneNumber(env.JARVIS_OWNER_PHONE)) return null;
+  const allowedWriters = String(env.JARVIS_MEMORY_WRITERS || env.JARVIS_OWNER_PHONE || "").split(/[ ,\\t\\n]+/).map(normalizePhoneNumber).filter(Boolean);
+  if (!env.DB || !allowedWriters.includes(normalizePhoneNumber(message.from))) return null;
   if (extractReminderTask(text)) return null;
-  const explicit = /\b(?:ricordagli|ricordale|ricordati\s+che|tieni\s+a\s+mente|memorizza|salva\s+(?:questa\s+informazione\s+)?in\s+memoria|aggiungi\s+(?:questo|questa\s+informazione)\s+(?:alla\s+)?memoria|non\s+dimenticare|d['’]ora\s+in\s+poi|da\s+ora\s+in\s+poi)\b|\b(?:deve|va)\s+(?:sempre|esclusivamente)\b/i;
+  const explicit = /\b(?:ricordagli|ricordale|ricordati(?:\s+che)?|tieni(?:lo)?\s+a\s+mente|memorizza|annota|fagli\s+segnare|segna\s+in\s+memoria|salva\s+(?:questa\s+informazione\s+)?in\s+memoria|aggiungi\s+(?:questo|questa\s+informazione)\s+(?:alla\s+)?memoria|non\s+dimenticare|d['’]ora\s+in\s+poi|da\s+ora\s+in\s+poi)\b|\b(?:deve|va)\b.{0,30}\b(?:sempre|esclusivamente)\b/i;
   if (!explicit.test(text)) return null;
   const content = text.trim().replace(/\s+/g, " ").slice(0, 700);
   if (!content) return null;
@@ -587,10 +591,17 @@ callButton.addEventListener('click',async()=>{callStatus.textContent='Attivazion
         return json({ error: "Invalid webhook JSON" }, 400);
       }
 
-      const messages = (event.entry || [])
-        .flatMap((entry) => entry.changes || [])
-        .flatMap((change) => change.value?.messages || []);
+      const values = (event.entry || []).flatMap((entry) => entry.changes || []).map((change) => change.value || {});
+      const messages = values.flatMap((value) => value.messages || []);
+      const statuses = values.flatMap((value) => value.statuses || []);
+      if (env.DB) {
+        for (const status of statuses) {
+          if (!status.id || !["sent", "delivered", "read", "failed"].includes(status.status)) continue;
+          await env.DB.prepare("UPDATE jarvis_reminders SET delivery_status = ?, status = CASE WHEN ? = 'failed' THEN 'failed' ELSE status END WHERE wa_message_id = ?").bind(status.status, status.status, status.id).run();
+        }
+      }
 
+      for (const message of messages) {
       for (const message of messages) {
         let prompt;
         let replyAsVoice = false;
@@ -620,7 +631,7 @@ callButton.addEventListener('click',async()=>{callStatus.textContent='Attivazion
         }
       }
 
-      return json({ received: true, processed: messages.length > 0 }, 200);
+      return json({ received: true, processed: messages.length > 0 || statuses.length > 0 }, 200);
     }
 
     return json({ error: "Not found" }, 404);
