@@ -274,7 +274,7 @@ function normalizePhoneNumber(value) {
   return String(value || "").replace(/\D/g, "").replace(/^00/, "");
 }
 function isAuthorizedSender(sender, env) {
-  const allowed = String(env.JARVIS_MEMORY_WRITERS || env.JARVIS_OWNER_PHONE || "").split(/[,\\s;]+/).map(normalizePhoneNumber).filter(Boolean);
+  const allowed = String(env.JARVIS_MEMORY_WRITERS || env.JARVIS_OWNER_PHONE || "").split(/[,\s;]+/).map(normalizePhoneNumber).filter(Boolean);
   return Boolean(sender && allowed.includes(normalizePhoneNumber(sender)));
 }
 function memoryBusiness(text) {
