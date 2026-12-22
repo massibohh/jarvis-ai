@@ -217,6 +217,13 @@ async function handleReminderMessage(message, text, env) {
       if (!time && interpreted.time) time = makeReminderTime(interpreted.date, interpreted.time);
     }
   }
+  if (task && !time) {
+    const interpreted = await interpretReminder(text, null, env);
+    if (interpreted?.intent === "new") {
+      if (interpreted.task) task = interpreted.task;
+      if (interpreted.time) time = makeReminderTime(interpreted.date, interpreted.time);
+    }
+  }
   if (task) {
     if (time?.isPast) {
       await env.DB.prepare("INSERT INTO jarvis_pending_reminders (sender, task) VALUES (?, ?) ON CONFLICT(sender) DO UPDATE SET task = excluded.task, created_at = CURRENT_TIMESTAMP").bind(message.from, task).run();
@@ -279,7 +286,7 @@ function memoryBusiness(text) {
   return "all";
 }
 async function rememberExplicitMemory(message, text, env) {
-  const allowedWriters = String(env.JARVIS_MEMORY_WRITERS || env.JARVIS_OWNER_PHONE || "").split(/[ ,\\t\\n]+/).map(normalizePhoneNumber).filter(Boolean);
+  const allowedWriters = String(env.JARVIS_MEMORY_WRITERS || env.JARVIS_OWNER_PHONE || "").split(/[,\s;]+/).map(normalizePhoneNumber).filter(Boolean);
   if (!env.DB || !allowedWriters.includes(normalizePhoneNumber(message.from))) return null;
   if (extractReminderTask(text)) return null;
   const explicit = /\b(?:ricordagli|ricordale|ricordati(?:\s+che)?|tieni(?:lo)?\s+a\s+mente|memorizza|annota|fagli\s+segnare|segna\s+in\s+memoria|salva\s+(?:questa\s+informazione\s+)?in\s+memoria|aggiungi\s+(?:questo|questa\s+informazione)\s+(?:alla\s+)?memoria|non\s+dimenticare|d['’]ora\s+in\s+poi|da\s+ora\s+in\s+poi)\b|\b(?:deve|va)\b.{0,30}\b(?:sempre|esclusivamente)\b/i;
