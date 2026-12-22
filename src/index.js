@@ -603,7 +603,6 @@ callButton.addEventListener('click',async()=>{callStatus.textContent='Attivazion
       }
 
       for (const message of messages) {
-      for (const message of messages) {
         let prompt;
         let replyAsVoice = false;
         if (message.type === "text" && message.from && message.text?.body) {
