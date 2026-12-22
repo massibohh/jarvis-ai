@@ -273,6 +273,10 @@ async function processDueReminders(env) {
 function normalizePhoneNumber(value) {
   return String(value || "").replace(/\D/g, "").replace(/^00/, "");
 }
+function isAuthorizedSender(sender, env) {
+  const allowed = String(env.JARVIS_MEMORY_WRITERS || env.JARVIS_OWNER_PHONE || "").split(/[,\\s;]+/).map(normalizePhoneNumber).filter(Boolean);
+  return Boolean(sender && allowed.includes(normalizePhoneNumber(sender)));
+}
 function memoryBusiness(text) {
   if (/\bactor\s*lab\b|\balliev|\bassociat|\bquota\b/i.test(text)) return "actor_lab";
   if (/\bposto\s+al\s+capo\b|\bbiancheria\b|\bprenotazion|\btassa\s+di\s+soggiorno\b/i.test(text)) return "posto_al_capo";
@@ -616,6 +620,15 @@ callButton.addEventListener('click',async()=>{callStatus.textContent='Attivazion
         }
 
         const phoneNumberId = env.META_PHONE_NUMBER_ID || "1568694819650604";
+        if (!isAuthorizedSender(message.from, env)) {
+          await sendWhatsAppText(
+            phoneNumberId,
+            message.from,
+            "Questa è la Actor Lab. Per informazioni, contattare la Direzione Artistica al 392 638 9337.",
+            env,
+          );
+          continue;
+        }
         const reminderReply = await handleReminderMessage(message, prompt, env);
         const memoryReply = reminderReply ? null : await rememberExplicitMemory(message, prompt, env);
         const answer = reminderReply || memoryReply || await askGroq(prompt, env);
