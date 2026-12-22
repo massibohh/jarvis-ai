@@ -1,72 +1,44 @@
-# Architecture and implementation plan
+# Architecture and current implementation
 
-## 1. User experience
+## User channels
 
-The intended user-facing channels are:
-1. WhatsApp text messages.
-2. WhatsApp voice calls, initiated by the user through Siri where supported.
+JARVIS is used through WhatsApp text and voice notes. The current Meta phone number was rejected for WhatsApp Calling (error 2593145), so live calls are unavailable. No user-facing app or dashboard is part of the project.
 
-There is no user-facing web application. Cloudflare endpoints are backend infrastructure only.
+## Deployed components
 
-WhatsApp Calling must be treated as a validation gate: confirm the relevant WhatsApp Business Calling API eligibility, onboarding, permissions, country/account availability, and call-flow requirements before implementing or advertising the Siri-to-JARVIS experience.
+- **Cloudflare Worker `jarvis-ai`:** validates Meta webhook signatures; handles messages; calls Groq for chat and transcription; calls Fish Audio for voice-note synthesis; runs due-reminder processing from a one-minute Cron trigger.
+- **Cloudflare D1 `jarvis-ai-db`:** holds operating memory, pending reminder context, scheduled reminders, delivery IDs/status, and integration status.
+- **Groq:** text model and Whisper transcription.
+- **Fish Audio:** voice-note TTS.
+- **WhatsApp Business Platform:** text and voice-note transport.
 
-## 2. Backend components
+## Message flow
 
-- **Cloudflare Worker:** receives verified Meta webhooks, routes messages, orchestrates model and speech services, and sends permitted WhatsApp responses.
-- **Cloudflare D1:** stores configuration, minimal conversation state, scheduled-job state, and idempotency keys. Avoid storing unnecessary personal or business data.
-- **Scheduled Worker trigger:** runs the daily 10:00 Europe/Rome briefing and future reminder checks. Store and calculate times with an explicit Europe/Rome timezone policy.
-- **Provider adapters:** isolate Grok, speech-to-text, Fish Audio text-to-speech, Apple Calendar access, and WhatsApp APIs behind separate modules.
+1. Verify Meta's `x-hub-signature-256`.
+2. Normalize the incoming text or transcribe an incoming voice note.
+3. For authorized senders, handle reminder state or explicit memory instructions, then use Groq for other replies.
+4. Unknown senders receive the fixed Actor Lab contact message and do not receive private memory.
+5. For voice-note input, synthesize the response with Fish Audio.
+6. Scheduled reminders are sent by the Cron handler. Persist the Graph message ID and update delivery status from Meta status webhooks.
 
-## 3. Business boundaries
+## Memory and privacy
 
-### Posto al Capo
-One short-term rental. Booking.com is the known booking channel. No Booking.com integration until an official, authorized data-access method is selected.
+Only explicit operational memory requests are stored. Memory rows are scoped by business where the message identifies one. Reminder tasks have separate state. Do not store API credentials or legal case/client/proceeding details. Unknown senders cannot read or write private memory.
 
-### ACTOR LAB
-Acting academy. Keep student, teacher, course, and announcement data isolated from the other activities. Do not connect the academy database until the exact read permissions and required briefing fields are agreed.
+## Known WhatsApp constraint
 
-### Studio Legale Bono Galati
-Apple Calendar/iCloud is the intended source. Read-only access, limited strictly to identifying hearing events and their dates/times. Do not retrieve or process case files, client details, legal documents, or descriptions of proceedings. WhatsApp notifications should contain only the minimum information needed to remind the recipient.
+A free-form message can be sent only while the 24-hour customer-service window is open. Outside that window, WhatsApp requires an approved template. The current reminder sender does not yet send templates. The template's approval and pricing must be settled before promising all future reminders as free.
 
-## 4. Morning Briefing
+## Not implemented
 
-- Schedule: every day, 10:00, Europe/Rome.
-- Channel: WhatsApp.
-- Content: concise overview of the three activities and the general agenda, based only on connected and authorized sources.
-- Do not send until each source is authorized, the message is previewed, and the schedule is explicitly enabled.
-- Record delivery status and use idempotency protection to avoid duplicate messages.
+- Daily 10:00 Morning Briefing.
+- Apple Calendar/iCloud connection and hearing extraction.
+- Booking.com reservation integration.
+- Actor Lab student/course/payment data integration.
+- Live WhatsApp Calling for this Meta number.
 
-## 5. Hearing reminders
+These are planned capabilities, not live features.
 
-After the calendar owner authorizes the connection:
-- Read only the calendar events necessary to identify hearings.
-- Reminder target: the day before and the morning of the hearing.
-- Include upcoming hearings in the 10:00 briefing.
-- Keep message content minimal and non-confidential.
-- Do not modify, create, or delete calendar events.
+## Verification
 
-## 6. Security
-
-- Store all credentials as Cloudflare Worker secrets, never in Git.
-- Verify Meta webhook signatures before processing incoming events.
-- Validate sender identity and authorization before responding with personal information.
-- Apply rate limits, replay protection, idempotency, and structured audit logging that avoids message bodies and sensitive event details.
-- Use least-privilege access and read-only scopes wherever possible.
-- Provide a way to disable scheduled sends and revoke integrations.
-- Never ask the user to paste passwords, API keys, or access tokens into chat.
-
-## 7. Implementation phases
-
-1. Confirm repository and write project documentation.
-2. Validate official WhatsApp Business messaging and Calling prerequisites.
-3. Create a minimal Worker webhook skeleton with signature verification and health checks.
-4. Configure D1 and secrets without committing credentials.
-5. Connect Grok and test text responses.
-6. Connect the authorized calendar source in read-only mode and test hearing extraction.
-7. Add scheduled briefing and reminders with preview and duplicate protection.
-8. Add speech recognition, streaming audio, and Fish Audio TTS only after the WhatsApp Calling path is confirmed.
-9. Connect Posto al Capo and ACTOR LAB data sources separately, after explicit permission and data-minimization review.
-
-## 8. Not implemented yet
-
-No deployed Worker, D1 database, WhatsApp integration, iCloud connection, AI provider, voice pipeline, or scheduled notification is active at this stage.
+Run `npm test`. The built-in Node test suite uses a fake D1 binding and mocked WhatsApp/Groq HTTP responses. It checks memory capture, natural-language reminder completion, scheduled send, delivery status update, and cancellation without sending real WhatsApp messages.
